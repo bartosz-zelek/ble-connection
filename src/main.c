@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 
 // FreeRTOS includes
 #include "freertos/FreeRTOS.h"
@@ -34,6 +35,12 @@
 #include "esp_gatt_common_api.h"
 
 #define GATTS_TAG "GATTS_DEMO"
+
+// Add these
+static bool device_connected = false;
+static bool notifications_enabled = false;
+static esp_gatt_if_t gatts_if_global;
+static uint16_t conn_id_global;
 
 /// Declare the static function for handling GATT server events
 static void gatts_profile_a_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param);
@@ -373,14 +380,7 @@ static void gatts_profile_a_event_handler(esp_gatts_cb_event_t event, esp_gatt_i
                     if (a_property & ESP_GATT_CHAR_PROP_BIT_NOTIFY)
                     {
                         ESP_LOGI(GATTS_TAG, "notify enable");
-                        uint8_t notify_data[15];
-                        for (int i = 0; i < sizeof(notify_data); ++i)
-                        {
-                            notify_data[i] = i % 0xff;
-                        }
-                        // Send a notification
-                        esp_ble_gatts_send_indicate(gatts_if, param->write.conn_id, gl_profile_tab[PROFILE_A_APP_ID].char_handle,
-                                                    sizeof(notify_data), notify_data, false);
+                        notifications_enabled = true;
                     }
                 }
                 else if (descr_value == 0x0002)
@@ -389,19 +389,13 @@ static void gatts_profile_a_event_handler(esp_gatts_cb_event_t event, esp_gatt_i
                     if (a_property & ESP_GATT_CHAR_PROP_BIT_INDICATE)
                     {
                         ESP_LOGI(GATTS_TAG, "indicate enable");
-                        uint8_t indicate_data[15];
-                        for (int i = 0; i < sizeof(indicate_data); ++i)
-                        {
-                            indicate_data[i] = i % 0xff;
-                        }
-                        // Send an indication
-                        esp_ble_gatts_send_indicate(gatts_if, param->write.conn_id, gl_profile_tab[PROFILE_A_APP_ID].char_handle,
-                                                    sizeof(indicate_data), indicate_data, true);
+                        notifications_enabled = true;
                     }
                 }
                 else if (descr_value == 0x0000)
                 {
                     ESP_LOGI(GATTS_TAG, "notify/indicate disable");
+                    notifications_enabled = false;
                 }
                 else
                 {
@@ -484,6 +478,9 @@ static void gatts_profile_a_event_handler(esp_gatts_cb_event_t event, esp_gatt_i
     case ESP_GATTS_CONNECT_EVT:
     {
         // A remote client has connected
+        device_connected = true;
+        conn_id_global = param->connect.conn_id;
+        gatts_if_global = gatts_if;
         esp_ble_conn_update_params_t conn_params = {0};
         memcpy(conn_params.bda, param->connect.remote_bda, sizeof(esp_bd_addr_t));
         /* For the IOS system, please reference the apple official documents about the ble connection parameters. */
@@ -502,6 +499,8 @@ static void gatts_profile_a_event_handler(esp_gatts_cb_event_t event, esp_gatt_i
     }
     case ESP_GATTS_DISCONNECT_EVT:
         // A remote client has disconnected
+        device_connected = false;
+        notifications_enabled = false;
         ESP_LOGI(GATTS_TAG, "ESP_GATTS_DISCONNECT_EVT, disconnect reason 0x%x", param->disconnect.reason);
         // Restart advertising to allow new connections
         esp_ble_gap_start_advertising(&adv_params);
@@ -560,6 +559,23 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
                 gl_profile_tab[idx].gatts_cb(event, gatts_if, param);
             }
         }
+    }
+}
+
+static void send_data_task(void *pvParameters)
+{
+    uint8_t value = 0;
+    while (1)
+    {
+        ESP_LOGI(GATTS_TAG, "Checking connection status and notifications %d, %d", device_connected, notifications_enabled);
+        if (device_connected && notifications_enabled)
+        {
+            ESP_LOGI(GATTS_TAG, "Sending value %d", value);
+            // The last parameter is need_confirm, which is false for notifications.
+            esp_ble_gatts_send_indicate(gatts_if_global, conn_id_global, gl_profile_tab[PROFILE_A_APP_ID].char_handle, sizeof(value), &value, false);
+            value++;
+        }
+        vTaskDelay(1000 / portTICK_PERIOD_MS);
     }
 }
 
@@ -644,4 +660,6 @@ void app_main(void)
     {
         ESP_LOGE(GATTS_TAG, "set local MTU failed, error code = %x", local_mtu_ret);
     }
+
+    xTaskCreate(send_data_task, "send_data_task", 2048, NULL, 5, NULL);
 }
