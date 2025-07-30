@@ -404,6 +404,10 @@ static void gatts_profile_a_event_handler(esp_gatts_cb_event_t event, esp_gatt_i
                 }
             }
         }
+        /* send response when param->write.need_rsp is true*/
+        if (param->write.need_rsp){
+            esp_ble_gatts_send_response(gatts_if, param->write.conn_id, param->write.trans_id, ESP_GATT_OK, NULL);
+        }
         break;
     }
     case ESP_GATTS_EXEC_WRITE_EVT:
@@ -513,6 +517,11 @@ static void gatts_profile_a_event_handler(esp_gatts_cb_event_t event, esp_gatt_i
             ESP_LOG_BUFFER_HEX(GATTS_TAG, param->conf.value, param->conf.len);
         }
         break;
+    case ESP_GATTS_RESPONSE_EVT:
+        // Response to a read/write request has been sent
+            ESP_LOGI(GATTS_TAG, "ESP_GATTS_RESPONSE_EVT, status %d, conn_id %d",
+                    0, 0);
+        break;
     case ESP_GATTS_OPEN_EVT:
     case ESP_GATTS_CANCEL_OPEN_EVT:
     case ESP_GATTS_CLOSE_EVT:
@@ -567,10 +576,8 @@ static void send_data_task(void *pvParameters)
     uint8_t value = 0;
     while (1)
     {
-        ESP_LOGI(GATTS_TAG, "Checking connection status and notifications %d, %d", device_connected, notifications_enabled);
         if (device_connected && notifications_enabled)
         {
-            ESP_LOGI(GATTS_TAG, "Sending value %d", value);
             // The last parameter is need_confirm, which is false for notifications.
             esp_ble_gatts_send_indicate(gatts_if_global, conn_id_global, gl_profile_tab[PROFILE_A_APP_ID].char_handle, sizeof(value), &value, false);
             value++;
